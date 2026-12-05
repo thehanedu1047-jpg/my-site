@@ -473,6 +473,10 @@ function authMessage(error){
   if (code === 'email_not_confirmed' || /not confirmed/i.test(msg)) return '가입 확인이 끝나지 않은 계정이에요. (Supabase에서 "Confirm email"을 꺼야 해요)';
   if (code === 'weak_password') return '비밀번호가 너무 약해요. 영문과 숫자를 섞어 8자 이상으로 정해 주세요.';
   if (code === 'signup_disabled' || /signups not allowed/i.test(msg)) return '지금은 새로 가입할 수 없어요. (Supabase에서 가입이 꺼져 있어요)';
+  // "Confirm email"이 켜져 있으면 Supabase가 가짜 주소(학번@students.invalid)로 확인 메일을 보내려다 실패함
+  if (code === 'over_email_send_rate_limit' || code === 'email_address_invalid' || code === 'email_address_not_authorized'
+      || /sending (confirmation|magic link)? ?e?mail|email address .* is invalid|email rate limit/i.test(msg))
+    return '가입 확인 메일을 보내려다 실패했어요. 관리자가 Supabase에서 "Confirm email"을 꺼야 가입할 수 있어요.';
   if (/rate limit/i.test(code + msg)) return '시도가 너무 많아요. 잠시 후 다시 해 주세요.';
   if ((error && error.name === 'AuthRetryableFetchError') || /failed to fetch|networkerror|load failed/i.test(msg))
     return '서버에 연결할 수 없어요. 인터넷 연결을 확인해 주세요.';
