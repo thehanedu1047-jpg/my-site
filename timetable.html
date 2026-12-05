@@ -96,7 +96,16 @@
   .auth-card input:focus{outline:2px solid var(--accent);outline-offset:-1px;border-color:transparent}
   .auth-note{margin:0;font-size:12px;line-height:1.5;color:var(--muted);background:var(--surface-2);border:1px solid var(--line);border-radius:10px;padding:8px 10px}
   .auth-note[hidden]{display:none}
-  .auth-err{min-height:18px;font-size:13px;color:var(--danger)}
+  .auth-err{min-height:18px;font-size:13px;color:var(--danger);line-height:1.5}
+  .auth-err.ok{color:var(--ok)}
+  .auth-card .link:disabled{opacity:.5;cursor:wait}
+
+  /* 로그인한 학번 표시 (첫 화면 위) */
+  .me{display:flex;align-items:center;gap:8px;padding:6px 6px 6px 12px;border:1px solid var(--line);border-radius:999px;background:var(--surface-2);font-size:13px;margin-right:auto}
+  .me span{color:var(--muted)}
+  .me b{font-size:15px;font-variant-numeric:tabular-nums;letter-spacing:.3px}
+  .me button{padding:4px 10px;font-size:12px;border-radius:999px}
+  @media print{ .me button{display:none} }
   .auth-card button.primary{padding:12px;font-size:15px;font-weight:600;border-radius:10px}
   .auth-card button.primary:disabled{opacity:.6;cursor:wait}
   .auth-card .link{border:none;background:none;color:var(--accent);font-size:13px;padding:4px}
@@ -278,9 +287,9 @@
   <form class="auth-card" id="authForm" novalidate>
     <div class="auth-logo">🗓️</div>
     <h1>나의 시간표</h1>
-    <p class="auth-sub" id="authSub">아이디와 비밀번호를 입력하세요</p>
-    <label>아이디
-      <input type="text" id="authId" name="username" autocomplete="username" maxlength="20" autocapitalize="off" spellcheck="false">
+    <p class="auth-sub" id="authSub">학번과 비밀번호를 입력하세요</p>
+    <label>학번
+      <input type="text" id="authId" name="username" autocomplete="username" inputmode="numeric" maxlength="12" placeholder="예: 20240001" spellcheck="false">
     </label>
     <label>비밀번호
       <input type="password" id="authPw" name="password" autocomplete="current-password" maxlength="64">
@@ -290,8 +299,8 @@
     </label>
     <p class="auth-note" id="authNote" hidden>
       ✅ 비밀번호: <b>영문 + 숫자 조합, 8자 이상</b><br>
-      🔐 시간표는 이 아이디·비밀번호로 잠겨서 이 브라우저에 저장돼요.
-      비밀번호를 잊으면 아무도(관리자도) 열 수 없으니 꼭 기억해 두세요.
+      🔐 계정(학번·비밀번호)은 Supabase 서버에 안전하게 보관돼요.
+      시간표 내용은 지금 쓰는 기기의 브라우저에 학번별로 저장돼요.
     </p>
     <div class="auth-err" id="authErr" role="alert"></div>
     <button type="submit" class="primary" id="authSubmit">로그인</button>
@@ -301,13 +310,17 @@
 
 <header>
   <h1>나의 시간표 <small>07:00 ~ 23:00 · 자동 저장</small></h1>
+  <div class="me" title="로그인한 학번">
+    <span>🎓 학번</span><b id="meId"></b>
+    <button type="button" id="btnLogoutTop">로그아웃</button>
+  </div>
   <div class="toolbar">
     <button id="btnVoice" title="말로 일정·이벤트 추가">🎤 음성 입력</button>
     <label class="switch"><input type="checkbox" id="weekend"> 주말 표시</label>
     <div class="settings">
       <button type="button" id="btnSettings" aria-haspopup="true" aria-expanded="false" aria-controls="settingsMenu">⚙️ 설정</button>
       <div class="menu" id="settingsMenu" role="menu" hidden>
-        <div class="menu-user">👤 <b id="userName"></b></div>
+        <div class="menu-user">🎓 학번 <b id="userName"></b></div>
         <button type="button" role="menuitem" id="btnTheme"></button>
         <button type="button" role="menuitem" id="btnExport">📤 내보내기</button>
         <button type="button" role="menuitem" id="btnImport">📥 불러오기</button>
@@ -421,174 +434,144 @@
 </div>
 <div class="toast" id="toast" hidden></div>
 
+<!-- Supabase login library (internet required) -->
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 <script>
 // =====================================================================
-//  🔐 로그인 (서버 없이 이 브라우저 안에서만 동작)
-//  - 아이디·비밀번호로 만든 열쇠(PBKDF2 → AES-GCM 256)로 시간표를 암호화해 저장
-//  - 같은 아이디·비밀번호를 입력해야만 그 시간표가 열림 (비밀번호 자체는 저장하지 않음)
+//  🔐 로그인 (Supabase) — 학번 + 비밀번호로 가입 · 로그인 · 로그아웃
+//  Supabase는 이메일로 계정을 만들기 때문에 학번을 "학번@students.invalid" 형태의
+//  가짜 이메일로 바꿔서 씀. (.invalid 는 메일이 절대 가지 않는 예약 주소)
 // =====================================================================
-const Auth = (() => {
-  const KEY_ACC = 'timetable-v2-accounts';   // 계정별 암호화된 시간표
-  const KEY_SES = 'timetable-v2-session';    // 이 탭에서 로그인 유지 (탭을 닫으면 사라짐)
-  const LEGACY = ['timetable-v1', 'timetable-v1-events'];   // 로그인 기능 이전 데이터
-  const ITER = 210000;
-  const mem = {};
-  const ls = {
-    get(k){ try { return localStorage.getItem(k); } catch(e){ return k in mem ? mem[k] : null; } },
-    set(k,v){ try { localStorage.setItem(k, v); } catch(e){ mem[k] = String(v); } },
-    del(k){ try { localStorage.removeItem(k); } catch(e){ delete mem[k]; } }
-  };
-  const ss = {
-    get(k){ try { return sessionStorage.getItem(k); } catch(e){ return null; } },
-    set(k,v){ try { sessionStorage.setItem(k, v); } catch(e){} },
-    del(k){ try { sessionStorage.removeItem(k); } catch(e){} }
-  };
-  const te = new TextEncoder(), td = new TextDecoder();
-  const b64 = buf => { const a = new Uint8Array(buf); let s = '';
-    for (let i = 0; i < a.length; i += 0x8000) s += String.fromCharCode.apply(null, a.subarray(i, i + 0x8000));
-    return btoa(s); };
-  const unb64 = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
-  const accounts = () => { try { return JSON.parse(ls.get(KEY_ACC)) || {}; } catch(e){ return {}; } };
-  const saveAccounts = a => ls.set(KEY_ACC, JSON.stringify(a));
-  const supported = !!(window.crypto && crypto.subtle);
+const SUPABASE_URL = 'https://byieersqhoyatopzpcvr.supabase.co';
+const SUPABASE_KEY = 'sb_publishable_FCas0ZhSg3p1TsSuhuh4UA_U9IjJZqP';   // 공개용 열쇠 (화면 코드에 넣어도 되는 키)
+const STUDENT_DOMAIN = 'students.invalid';
+const sb = window.supabase ? window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY) : null;
 
-  async function deriveKey(pw, salt, iter){
-    const base = await crypto.subtle.importKey('raw', te.encode(pw), 'PBKDF2', false, ['deriveKey']);
-    return crypto.subtle.deriveKey({name: 'PBKDF2', salt, iterations: iter, hash: 'SHA-256'},
-      base, {name: 'AES-GCM', length: 256}, true, ['encrypt', 'decrypt']);
-  }
-  async function encrypt(key, obj){
-    const iv = crypto.getRandomValues(new Uint8Array(12));
-    const ct = await crypto.subtle.encrypt({name: 'AES-GCM', iv}, key, te.encode(JSON.stringify(obj)));
-    return {iv: b64(iv), data: b64(ct)};
-  }
-  async function decrypt(key, rec){
-    const pt = await crypto.subtle.decrypt({name: 'AES-GCM', iv: unb64(rec.iv)}, key, unb64(rec.data));
-    return JSON.parse(td.decode(pt));
-  }
-  async function remember(id, key){
-    ss.set(KEY_SES, JSON.stringify({id, jwk: await crypto.subtle.exportKey('jwk', key)}));
-  }
-  function makeSession(id, name, key, data){
-    let chain = Promise.resolve();
-    return {
-      user: name, data,
-      // 바뀐 시간표를 다시 암호화해 저장 (순서대로)
-      persist(next){
-        chain = chain.then(async () => {
-          const a = accounts(); if (!a[id]) return;
-          Object.assign(a[id], await encrypt(key, next)); saveAccounts(a);
-        }).catch(err => console.error('저장 실패', err));
-        return chain;
-      },
-      async logout(){ await chain; ss.del(KEY_SES); location.reload(); }
-    };
-  }
+const toEmail = sid => `${sid}@${STUDENT_DOMAIN}`;
+const studentIdOf = user =>
+  (user && user.user_metadata && user.user_metadata.student_id) || String((user && user.email) || '').split('@')[0];
 
-  async function register(name, pw){
-    const id = name.toLowerCase(), a = accounts();
-    if (a[id]) throw new Error('이미 사용 중인 아이디예요.');
-    const salt = crypto.getRandomValues(new Uint8Array(16));
-    const key = await deriveKey(pw, salt, ITER);
-    // 처음 만드는 계정이면, 로그인 기능 전에 쓰던 시간표를 그 계정으로 옮김
-    let data = {items: [], events: []}, migrated = 0;
-    if (!Object.keys(a).length){
-      try {
-        const it = JSON.parse(ls.get(LEGACY[0]) || '[]'), ev = JSON.parse(ls.get(LEGACY[1]) || '[]');
-        if (Array.isArray(it)) data.items = it;
-        if (Array.isArray(ev)) data.events = ev;
-        migrated = data.items.length + data.events.length;
-      } catch(e){}
-    }
-    a[id] = {name, salt: b64(salt), iter: ITER, created: Date.now(), ...(await encrypt(key, data))};
-    saveAccounts(a);
-    if (migrated) LEGACY.forEach(k => ls.del(k));   // 암호화해 옮겼으니 잠기지 않은 원본은 지움
-    await remember(id, key);
-    const s = makeSession(id, name, key, data); s.migrated = migrated;
-    return s;
-  }
+// Supabase 오류 → 한국어 안내
+function authMessage(error){
+  const code = (error && error.code) || '', msg = String((error && error.message) || '');
+  if (code === 'invalid_credentials' || /invalid login credentials/i.test(msg)) return '학번 또는 비밀번호가 맞지 않아요.';
+  if (code === 'user_already_exists' || /already registered/i.test(msg)) return '이미 가입된 학번이에요. 로그인해 주세요.';
+  if (code === 'email_not_confirmed' || /not confirmed/i.test(msg)) return '가입 확인이 끝나지 않은 계정이에요. (Supabase에서 "Confirm email"을 꺼야 해요)';
+  if (code === 'weak_password') return '비밀번호가 너무 약해요. 영문과 숫자를 섞어 8자 이상으로 정해 주세요.';
+  if (code === 'signup_disabled' || /signups not allowed/i.test(msg)) return '지금은 새로 가입할 수 없어요. (Supabase에서 가입이 꺼져 있어요)';
+  if (/rate limit/i.test(code + msg)) return '시도가 너무 많아요. 잠시 후 다시 해 주세요.';
+  if ((error && error.name === 'AuthRetryableFetchError') || /failed to fetch|networkerror|load failed/i.test(msg))
+    return '서버에 연결할 수 없어요. 인터넷 연결을 확인해 주세요.';
+  console.error(error);
+  return '문제가 생겼어요. 잠시 후 다시 해 주세요.';
+}
 
-  async function login(name, pw){
-    const id = name.toLowerCase(), acc = accounts()[id];
-    const fail = new Error('아이디 또는 비밀번호가 맞지 않아요.');
-    if (!acc){ await deriveKey(pw, new Uint8Array(16), ITER); throw fail; }   // 없는 아이디도 같은 시간이 걸리게
-    const key = await deriveKey(pw, unb64(acc.salt), acc.iter);
-    let data;
-    try { data = await decrypt(key, acc); } catch(e){ throw fail; }   // 열쇠가 다르면 풀리지 않음 = 비밀번호 틀림
-    await remember(id, key);
-    return makeSession(id, acc.name, key, data);
-  }
-
-  async function resume(){
-    let s; try { s = JSON.parse(ss.get(KEY_SES) || 'null'); } catch(e){}
-    const acc = s && accounts()[s.id];
-    if (!acc) return null;
+// 로그인한 학번의 시간표 (이 기기 브라우저에 학번별로 따로 저장)
+function makeSession(user){
+  const KEY = `timetable-v3-data:${user.id}`;
+  const LEGACY = ['timetable-v1', 'timetable-v1-events'];   // 로그인 기능 이전에 쓰던 시간표
+  const read = k => { try { return localStorage.getItem(k); } catch(e){ return null; } };
+  const write = (k, v) => { try { localStorage.setItem(k, v); return true; } catch(e){ return false; } };
+  let data = null, migrated = 0;
+  try { data = JSON.parse(read(KEY)); } catch(e){}
+  if (!data || typeof data !== 'object'){
+    data = {items: [], events: []};
     try {
-      const key = await crypto.subtle.importKey('jwk', s.jwk, {name: 'AES-GCM'}, true, ['encrypt', 'decrypt']);
-      return makeSession(s.id, acc.name, key, await decrypt(key, acc));
-    } catch(e){ ss.del(KEY_SES); return null; }
+      const it = JSON.parse(read(LEGACY[0]) || '[]'), ev = JSON.parse(read(LEGACY[1]) || '[]');
+      if (Array.isArray(it)) data.items = it;
+      if (Array.isArray(ev)) data.events = ev;
+      migrated = data.items.length + data.events.length;
+    } catch(e){}
+    if (write(KEY, JSON.stringify(data)) && migrated)
+      LEGACY.forEach(k => { try { localStorage.removeItem(k); } catch(e){} });
   }
-
-  return {supported, register, login, resume};
-})();
+  return {
+    user: studentIdOf(user), data, migrated,
+    persist(next){ if (!write(KEY, JSON.stringify(next))) console.error('저장 실패: 브라우저 저장 공간을 확인하세요.'); },
+    async logout(){
+      try { await sb.auth.signOut({scope: 'local'}); } catch(e){ console.error(e); }
+      location.reload();
+    }
+  };
+}
 
 // ---------- 로그인 화면 ----------
 (function(){
   const $ = id => document.getElementById(id);
   const auth = $('auth'), form = $('authForm'), idIn = $('authId'), pwIn = $('authPw'), pw2In = $('authPw2');
-  const err = $('authErr'), submit = $('authSubmit');
-  let mode = 'login';
+  const err = $('authErr'), submit = $('authSubmit'), switchBtn = $('authSwitch');
+  let mode = 'login', busy = false, entered = false;
+
+  function say(text, ok){ err.textContent = text; err.classList.toggle('ok', !!ok); }
 
   function setMode(m){
     mode = m; const reg = m === 'register';
-    $('authSub').textContent = reg ? '새 계정을 만드세요' : '아이디와 비밀번호를 입력하세요';
+    $('authSub').textContent = reg ? '학번으로 새 계정을 만드세요' : '학번과 비밀번호를 입력하세요';
     $('authPw2Wrap').hidden = !reg; $('authNote').hidden = !reg;
     pwIn.autocomplete = reg ? 'new-password' : 'current-password';
     pwIn.placeholder = reg ? '영문 + 숫자, 8자 이상' : '';
     submit.textContent = reg ? '회원가입' : '로그인';
-    $('authSwitch').textContent = reg ? '이미 계정이 있나요? 로그인' : '계정이 없나요? 회원가입';
-    err.textContent = ''; pwIn.value = ''; pw2In.value = '';
+    switchBtn.textContent = reg ? '이미 계정이 있나요? 로그인' : '계정이 없나요? 회원가입';
+    say(''); pwIn.value = ''; pw2In.value = '';
     (idIn.value ? pwIn : idIn).focus();
   }
-  $('authSwitch').addEventListener('click', () => setMode(mode === 'login' ? 'register' : 'login'));
+  switchBtn.addEventListener('click', () => { if (!busy) setMode(mode === 'login' ? 'register' : 'login'); });
 
-  function enter(session){
+  function enter(user){
+    if (entered) return; entered = true;
     auth.hidden = true;
     document.body.classList.remove('locked');
-    startApp(session);
+    startApp(makeSession(user));
   }
 
   form.addEventListener('submit', async e => {
     e.preventDefault();
-    const name = idIn.value.trim(), pw = pwIn.value;
-    if (!/^[A-Za-z0-9_가-힣]{2,20}$/.test(name)){ err.textContent = '아이디는 2~20자의 한글·영문·숫자·_ 만 쓸 수 있어요.'; idIn.focus(); return; }
+    if (busy) return;
+    const sid = idIn.value.replace(/\s+/g, ''), pw = pwIn.value;
+    if (!/^\d{4,12}$/.test(sid)){ say('학번은 숫자 4~12자리로 입력하세요.'); idIn.focus(); return; }
     if (mode === 'register'){
       // 비밀번호 규칙: 8자 이상 + 영문과 숫자를 모두 포함
       if (pw.length < 8 || !/[A-Za-z]/.test(pw) || !/[0-9]/.test(pw)){
-        err.textContent = '비밀번호는 영문과 숫자를 섞어 8자 이상으로 정해 주세요.'; pwIn.focus(); return;
+        say('비밀번호는 영문과 숫자를 섞어 8자 이상으로 정해 주세요.'); pwIn.focus(); return;
       }
-      if (pw !== pw2In.value){ err.textContent = '비밀번호 확인이 일치하지 않아요.'; pw2In.focus(); return; }
-    } else if (!pw){ err.textContent = '비밀번호를 입력하세요.'; pwIn.focus(); return; }
+      if (pw !== pw2In.value){ say('비밀번호 확인이 일치하지 않아요.'); pw2In.focus(); return; }
+    } else if (!pw){ say('비밀번호를 입력하세요.'); pwIn.focus(); return; }
 
-    submit.disabled = true; const label = submit.textContent; submit.textContent = '확인 중…'; err.textContent = '';
+    busy = true; submit.disabled = true; switchBtn.disabled = true;
+    const label = submit.textContent; submit.textContent = '확인 중…'; say('');
+    let user = null;
     try {
-      enter(mode === 'register' ? await Auth.register(name, pw) : await Auth.login(name, pw));
+      if (mode === 'register'){
+        const {data, error} = await sb.auth.signUp({email: toEmail(sid), password: pw, options: {data: {student_id: sid}}});
+        if (error) throw error;
+        if (!data.session){
+          // Supabase에서 "Confirm email"이 켜져 있으면 가입 직후 로그인 세션이 나오지 않음
+          say('가입 신청은 됐지만 바로 로그인할 수 없어요. Supabase 설정에서 "Confirm email"을 꺼 주세요.');
+        } else user = data.session.user;
+      } else {
+        const {data, error} = await sb.auth.signInWithPassword({email: toEmail(sid), password: pw});
+        if (error) throw error;
+        user = data.user;
+      }
     } catch(ex){
-      err.textContent = ex.message || '문제가 생겼어요. 다시 시도해 주세요.';
-      pwIn.value = ''; pw2In.value = ''; pwIn.focus();
-    } finally { submit.disabled = false; submit.textContent = label; }
+      say(authMessage(ex)); pwIn.value = ''; pw2In.value = ''; pwIn.focus();
+    } finally {
+      busy = false; submit.disabled = false; switchBtn.disabled = false; submit.textContent = label;
+    }
+    if (user) enter(user);   // 앱 안에서 난 오류가 로그인 오류로 보이지 않도록 try 밖에서 시작
   });
 
   (async () => {
-    if (!Auth.supported){
-      auth.classList.remove('loading');
-      err.textContent = '이 브라우저에서는 로그인 기능(암호화)을 쓸 수 없어요. 최신 Chrome·Edge·Safari로 열어 주세요.';
-      submit.disabled = true; return;
-    }
-    const s = await Auth.resume();   // 새로고침해도 이 탭에서는 로그인 유지
-    if (s) return enter(s);
-    auth.classList.remove('loading');
-    idIn.focus();
+    try {
+      if (!sb){
+        say('로그인 도구를 불러오지 못했어요. 인터넷 연결을 확인하고 새로고침해 주세요.');
+        submit.disabled = true; return;
+      }
+      const {data} = await sb.auth.getSession();   // 이미 로그인돼 있으면 바로 시간표로
+      if (data && data.session) return enter(data.session.user);
+    } catch(e){ console.error(e); }
+    finally { auth.classList.remove('loading'); }
+    if (!entered) idIn.focus();
   })();
 })();
 
@@ -1262,10 +1245,14 @@ function startApp(session){
     if (k !== lastMin) { lastMin = k; render(); }
   }, 5000);
   // ---------- 계정 ----------
+  // 첫 화면 위에 로그인한 학번 표시
+  $('meId').textContent = session.user;
   $('userName').textContent = session.user;
-  $('btnLogout').addEventListener('click', () => { closeMenu(); session.logout(); });
+  const doLogout = () => { closeMenu(); $('btnLogoutTop').disabled = true; session.logout(); };
+  $('btnLogout').addEventListener('click', doLogout);
+  $('btnLogoutTop').addEventListener('click', doLogout);
   if (session.migrated)
-    toast(`🔐 전에 쓰던 시간표(${session.migrated}개)를 <b>${esc(session.user)}</b> 계정으로 옮겨 잠갔어요.`);
+    toast(`🎓 전에 쓰던 시간표(${session.migrated}개)를 학번 <b>${esc(session.user)}</b> 계정으로 옮겼어요.`);
 
   render();
 }
