@@ -70,11 +70,23 @@
   .task .left{font-size:13px;color:var(--muted);white-space:nowrap}
   .empty{font-size:16px;color:var(--muted)}
   .nowbar .next{min-width:180px;display:flex;flex-direction:column;justify-content:center;gap:4px;padding-left:16px;border-left:1px solid var(--line);font-size:14px}
+  /* 날씨 */
+  .nowbar .weather{min-width:210px;display:flex;flex-direction:column;justify-content:center;gap:4px;padding-left:16px;border-left:1px solid var(--line);font-size:13px}
+  .weather .w-main{display:flex;align-items:center;gap:8px}
+  .weather .w-icon{font-size:28px;line-height:1}
+  .weather .w-temp{font-size:22px;font-weight:700;font-variant-numeric:tabular-nums}
+  .weather .w-sub{color:var(--muted);font-size:12px}
+  .weather .w-place{display:flex;align-items:center;gap:2px;color:var(--muted);font-size:12px}
+  .weather .w-place button{border:none;background:none;padding:0 4px;font-size:12px;color:var(--muted)}
+  .weather .w-place button:hover{color:var(--text)}
+  .weather .aq{display:inline-block;padding:0 6px;border-radius:8px;font-size:11px;font-weight:600;color:#fff;margin-left:2px}
+  .aq.g0{background:#2f80ed}.aq.g1{background:#27ae60}.aq.g2{background:#f2994a}.aq.g3{background:#eb5757}
   .nowbar .next .dot{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:6px}
   header h1{margin:0;font-size:20px}
   header h1 small{font-size:13px;color:var(--muted);font-weight:400;margin-left:8px}
   .toolbar{display:flex;gap:6px;flex-wrap:wrap;align-items:center}
   button,.btn{font:inherit;font-size:13px;padding:7px 12px;border-radius:8px;border:1px solid var(--line);background:var(--surface);color:var(--text);cursor:pointer}
+  a.btn{text-decoration:none;display:inline-block}
   button:hover,.btn:hover{background:var(--hover)}
   button.primary{background:var(--accent);border-color:var(--accent);color:#fff}
   button.primary:hover{filter:brightness(.95)}
@@ -266,7 +278,7 @@
     .panel{order:3;position:static;max-height:none;overflow:visible}
     .nowbar{flex-direction:column;gap:10px}
     .nowbar .clock{flex-direction:row;align-items:baseline;gap:10px;border-right:none;padding-right:0}
-    .nowbar .next{border-left:none;padding-left:0;border-top:1px solid var(--line);padding-top:10px}
+    .nowbar .next,.nowbar .weather{border-left:none;padding-left:0;border-top:1px solid var(--line);padding-top:10px}
     .toast{left:12px;right:12px;bottom:12px;max-width:none}
   }
 
@@ -315,6 +327,7 @@
     <button type="button" id="btnLogoutTop">로그아웃</button>
   </div>
   <div class="toolbar">
+    <a class="btn" href="board.html" title="게시판으로 가기">📋 게시판</a>
     <button id="btnVoice" title="말로 일정·이벤트 추가">🎤 음성 입력</button>
     <label class="switch"><input type="checkbox" id="weekend"> 주말 표시</label>
     <div class="settings">
@@ -339,6 +352,7 @@
   <div class="clock"><small id="nowDate"></small><b id="nowClock">--:--</b></div>
   <div class="current" id="nowCurrent"></div>
   <div class="next" id="nowNext"></div>
+  <div class="weather" id="weather" aria-live="polite"><span class="w-sub">🌤️ 날씨 불러오는 중…</span></div>
 </section>
 
 <main>
@@ -1244,6 +1258,119 @@ function startApp(session){
     const d = new Date(), k = d.getDay()*1440 + d.getHours()*60 + d.getMinutes();
     if (k !== lastMin) { lastMin = k; render(); }
   }, 5000);
+  // ---------- 날씨 (현재 위치 기준) ----------
+  // Open-Meteo(날씨·미세먼지, 열쇠 필요 없음) + BigDataCloud(좌표 → 동네 이름, 열쇠 필요 없음)
+  // 위치 권한을 거절하거나 위치를 못 찾으면 서울 날씨를 보여줌. 30분마다 새로 불러옴.
+  (function(){
+    const box = $('weather'), CACHE = 'timetable-weather', FRESH = 30 * 60 * 1000;
+    const SEOUL = {lat: 37.567, lon: 126.978, fallback: true};
+    const SIDO = {'서울특별시':'서울','부산광역시':'부산','대구광역시':'대구','인천광역시':'인천','광주광역시':'광주','대전광역시':'대전',
+      '울산광역시':'울산','세종특별자치시':'세종','경기도':'경기','강원특별자치도':'강원','강원도':'강원','충청북도':'충북','충청남도':'충남',
+      '전북특별자치도':'전북','전라북도':'전북','전라남도':'전남','경상북도':'경북','경상남도':'경남','제주특별자치도':'제주'};
+    let loading = false;
+
+    function sky(code, day){
+      if (code === 0) return [day ? '☀️' : '🌙', '맑음'];
+      if (code === 1) return [day ? '🌤️' : '🌙', '대체로 맑음'];
+      if (code === 2) return ['⛅', '구름 조금'];
+      if (code === 3) return ['☁️', '흐림'];
+      if (code === 45 || code === 48) return ['🌫️', '안개'];
+      if (code >= 51 && code <= 57) return ['🌦️', '이슬비'];
+      if (code === 61) return ['🌧️', '약한 비'];
+      if (code === 63) return ['🌧️', '비'];
+      if (code === 65) return ['🌧️', '강한 비'];
+      if (code === 66 || code === 67) return ['🌧️', '어는 비'];
+      if (code === 71) return ['🌨️', '약한 눈'];
+      if (code === 73) return ['🌨️', '눈'];
+      if (code === 75) return ['❄️', '많은 눈'];
+      if (code === 77) return ['🌨️', '싸락눈'];
+      if (code >= 80 && code <= 82) return ['🌦️', '소나기'];
+      if (code === 85 || code === 86) return ['🌨️', '소낙눈'];
+      if (code === 95) return ['⛈️', '뇌우'];
+      if (code === 96 || code === 99) return ['⛈️', '우박·뇌우'];
+      return ['🌡️', '날씨'];
+    }
+    // 우리나라 환경부 기준 미세먼지 등급
+    function grade(v, cuts){
+      if (v == null) return '';
+      const i = v <= cuts[0] ? 0 : v <= cuts[1] ? 1 : v <= cuts[2] ? 2 : 3;
+      return `<span class="aq g${i}">${['좋음','보통','나쁨','매우나쁨'][i]}</span>`;
+    }
+    const r = v => Math.round(v);
+
+    function draw(c){
+      const w = c.w, d = w.daily, [icon, desc] = sky(w.current.weather_code, w.current.is_day);
+      const at = new Date(c.at), hhmm = `${String(at.getHours()).padStart(2,'0')}:${String(at.getMinutes()).padStart(2,'0')}`;
+      const pm = c.aq && c.aq.current
+        ? `<div class="w-sub">미세먼지 ${grade(c.aq.current.pm10, [30, 80, 150])} · 초미세 ${grade(c.aq.current.pm2_5, [15, 35, 75])}</div>` : '';
+      box.innerHTML = `
+        <div class="w-main"><span class="w-icon">${icon}</span><span class="w-temp">${r(w.current.temperature_2m)}°</span>
+          <span>${desc}<div class="w-sub">체감 ${r(w.current.apparent_temperature)}°</div></span></div>
+        <div class="w-sub">최고 ${r(d.temperature_2m_max[0])}° / 최저 ${r(d.temperature_2m_min[0])}° · 강수 ${d.precipitation_probability_max[0] ?? 0}%
+          · 습도 ${w.current.relative_humidity_2m}% · 바람 ${w.current.wind_speed_10m.toFixed(1)}m/s</div>
+        ${pm}
+        <div class="w-place" title="${hhmm} 기준">📍 ${esc(c.place)}${c.fallback ? ' (위치 꺼짐)' : ''}
+          <button type="button" id="wRefresh" title="날씨 새로고침" aria-label="날씨 새로고침">↻</button></div>`;
+      $('wRefresh').addEventListener('click', () => load(true));
+    }
+    function fail(){
+      box.innerHTML = `<div class="w-sub">🌤️ 날씨를 불러오지 못했어요.</div>
+        <div class="w-place"><button type="button" id="wRefresh">↻ 다시 시도</button></div>`;
+      $('wRefresh').addEventListener('click', () => load(true));
+    }
+
+    function getPos(){
+      return new Promise(res => {
+        if (!navigator.geolocation) return res(SEOUL);
+        navigator.geolocation.getCurrentPosition(
+          p => res({lat: +p.coords.latitude.toFixed(3), lon: +p.coords.longitude.toFixed(3)}),
+          () => res(SEOUL), {timeout: 10000, maximumAge: FRESH});
+      });
+    }
+    async function placeName(lat, lon){
+      try {
+        const j = await (await fetch(`https://api.bigdatacloud.net/data/reverse-geocode-client?latitude=${lat}&longitude=${lon}&localityLanguage=ko`)).json();
+        const sido = SIDO[j.principalSubdivision] || j.principalSubdivision || '';
+        const sgg = ((j.localityInfo && j.localityInfo.administrative) || []).find(a => a.adminLevel === 6);
+        return [sido, sgg && sgg.name, j.locality].filter((v, i, a) => v && a.indexOf(v) === i).join(' ');
+      } catch(e){ return ''; }
+    }
+
+    async function load(force){
+      if (loading) return;
+      let cache = null;
+      try { cache = JSON.parse(localStorage.getItem(CACHE)); } catch(e){}
+      if (cache && cache.w) draw(cache);
+      if (!force && cache && Date.now() - cache.at < FRESH) return;
+      loading = true;
+      const btn = $('wRefresh'); if (btn) btn.disabled = true;
+      try {
+        const pos = await getPos();
+        const q = `latitude=${pos.lat}&longitude=${pos.lon}&timezone=Asia%2FSeoul`;
+        const [w, aq, place] = await Promise.all([
+          fetch(`https://api.open-meteo.com/v1/forecast?${q}&forecast_days=1&wind_speed_unit=ms`
+            + '&current=temperature_2m,apparent_temperature,weather_code,relative_humidity_2m,wind_speed_10m,is_day'
+            + '&daily=temperature_2m_max,temperature_2m_min,precipitation_probability_max')
+            .then(res => { if (!res.ok) throw new Error('weather ' + res.status); return res.json(); }),
+          fetch(`https://air-quality-api.open-meteo.com/v1/air-quality?${q}&current=pm10,pm2_5`)
+            .then(res => res.ok ? res.json() : null).catch(() => null),
+          pos.fallback ? Promise.resolve('서울') : placeName(pos.lat, pos.lon)
+        ]);
+        const c = {at: Date.now(), place: place || '현재 위치', fallback: !!pos.fallback, w, aq};
+        try { localStorage.setItem(CACHE, JSON.stringify(c)); } catch(e){}
+        draw(c);
+      } catch(e){
+        console.error(e);
+        if (!(cache && cache.w)) fail();
+      } finally {
+        loading = false;
+        const b = $('wRefresh'); if (b) b.disabled = false;
+      }
+    }
+    load(false);
+    setInterval(() => load(false), FRESH);
+  })();
+
   // ---------- 계정 ----------
   // 첫 화면 위에 로그인한 학번 표시
   $('meId').textContent = session.user;
