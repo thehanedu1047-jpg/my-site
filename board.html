@@ -118,7 +118,7 @@ const PAGE = 20;
 const $ = id => document.getElementById(id);
 const view = $('view');
 const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-let me = null;   // {id, sid}
+let me = null;   // {sid} 로그인한 학번
 
 function when(iso){
   const d = new Date(iso), now = new Date(), p = n => String(n).padStart(2, '0');
@@ -128,9 +128,11 @@ function when(iso){
 }
 function errText(e){
   const m = String((e && (e.message || e.code)) || e);
-  if (/PGRST205|42P01|could not find the table|does not exist/i.test(m + (e && e.code)))
-    return 'Supabase에 게시판 표가 아직 없어요. board.sql을 SQL Editor에서 실행해 주세요.';
-  if (/JWT|not authenticated|401/i.test(m)) return '로그인이 만료됐어요. 새로고침 후 다시 로그인해 주세요.';
+  const code = (e && e.code) || '';
+  if (/PGRST20[25]|42P01|42883|could not find the (table|function)|does not exist/i.test(m + code))
+    return 'Supabase에 게시판이 아직 준비되지 않았어요. 최신 board.sql을 SQL Editor에서 실행해 주세요.';
+  if (code === 'P0002') return '지워졌거나 없는 글이에요.';
+  if (code === '28000' || /JWT|not authenticated|401/i.test(m)) return '로그인이 만료됐어요. 새로고침 후 다시 로그인해 주세요.';
   if (/failed to fetch|network|load failed/i.test(m)) return '서버에 연결할 수 없어요. 인터넷 연결을 확인해 주세요.';
   if (/violates check constraint/i.test(m)) return '제목·내용이 비어 있거나 너무 길어요.';
   console.error(e);
@@ -150,18 +152,16 @@ async function showList(){
   let from = 0;
   const more = async () => {
     $('more').disabled = true;
-    const {data, error} = await sb.from('posts')
-      .select('id,title,author,user_id,created_at,updated_at,comments(count)')
-      .order('created_at', {ascending: false}).range(from, from + PAGE - 1);
+    const {data, error} = await sb.rpc('board_list', {p_offset: from, p_limit: PAGE});
     if (!$('list')) return;   // 다른 화면으로 이동함
     $('more').disabled = false;
     if (error){ $('listMsg').hidden = false; $('listMsg').className = 'msg err'; $('listMsg').textContent = errText(error); return; }
     from += data.length;
     $('list').insertAdjacentHTML('beforeend', data.map(p => {
-      const cc = (p.comments && p.comments[0] && p.comments[0].count) || 0;
+      const cc = p.comment_count || 0;
       return `<li><a href="#/post/${p.id}">
         <span class="t">${esc(p.title)}${cc ? `<span class="cc">[${cc}]</span>` : ''}</span>
-        <span class="meta">${esc(p.author)}${p.user_id === me.id ? '<span class="mine">내 글</span>' : ''} · ${when(p.created_at)}</span></a></li>`;
+        <span class="meta">${esc(p.author)}${p.is_mine ? '<span class="mine">내 글</span>' : ''} · ${when(p.created_at)}</span></a></li>`;
     }).join(''));
     $('listMsg').hidden = from > 0;
     $('listMsg').textContent = '아직 글이 없어요. 첫 글을 써 보세요!';
@@ -174,10 +174,11 @@ async function showList(){
 // ---------- 자세히 보기 + 댓글 ----------
 async function showPost(id){
   showMsg('불러오는 중…');
-  const {data: p, error} = await sb.from('posts').select('*').eq('id', id).maybeSingle();
+  const {data: rows, error} = await sb.rpc('board_post', {p_id: id});
+  const p = rows && rows[0];
   if (error) return showMsg(esc(errText(error)), true);
   if (!p) return showMsg('지워졌거나 없는 글이에요.<br><a href="#/">목록으로</a>');
-  const mine = p.user_id === me.id;
+  const mine = p.is_mine;
   view.innerHTML = `<div class="card post">
       <h2>${esc(p.title)}</h2>
       <div class="meta">✍️ ${esc(p.author)}${mine ? '<span class="mine">내 글</span>' : ''} · ${when(p.created_at)}${p.updated_at ? ` · <span title="${when(p.updated_at)}">수정됨</span>` : ''}</div>
@@ -200,19 +201,19 @@ async function showPost(id){
   if (mine) $('btnDel').addEventListener('click', async e => {
     if (!confirm('이 글을 지울까요? 댓글도 함께 지워지고 되돌릴 수 없어요.')) return;
     e.target.disabled = true;
-    const {data, error} = await sb.from('posts').delete().eq('id', p.id).select('id');
-    if (error || !data.length){ e.target.disabled = false; return alert(error ? errText(error) : '내 글만 지울 수 있어요.'); }
+    const {data, error} = await sb.rpc('board_delete', {p_id: p.id});
+    if (error || !data){ e.target.disabled = false; return alert(error ? errText(error) : '내 글만 지울 수 있어요.'); }
     go('#/');
   });
 
   const loadComments = async () => {
-    const {data, error} = await sb.from('comments').select('*').eq('post_id', p.id).order('created_at', {ascending: true});
+    const {data, error} = await sb.rpc('board_comments', {p_post_id: p.id});
     if (!$('cList')) return;
     if (error){ $('cList').innerHTML = `<div class="err">${esc(errText(error))}</div>`; return; }
     $('cCount').textContent = data.length ? data.length + '개' : '';
     $('cList').innerHTML = data.length ? data.map(c => `<div class="c">
-        <div class="head"><b>${esc(c.author)}</b>${c.user_id === p.user_id ? '<span class="mine">글쓴이</span>' : ''}<small>${when(c.created_at)}</small>
-          ${c.user_id === me.id ? `<button type="button" class="link" data-del="${c.id}" title="댓글 지우기">지우기</button>` : ''}</div>
+        <div class="head"><b>${esc(c.author)}</b>${c.is_post_author ? '<span class="mine">글쓴이</span>' : ''}<small>${when(c.created_at)}</small>
+          ${c.is_mine ? `<button type="button" class="link" data-del="${c.id}" title="댓글 지우기">지우기</button>` : ''}</div>
         <div class="text">${esc(c.content)}</div></div>`).join('')
       : '<div class="muted">첫 댓글을 남겨 보세요.</div>';
   };
@@ -220,8 +221,8 @@ async function showPost(id){
     const b = e.target.closest('[data-del]'); if (!b) return;
     if (!confirm('이 댓글을 지울까요?')) return;
     b.disabled = true;
-    const {error} = await sb.from('comments').delete().eq('id', b.dataset.del);
-    if (error){ b.disabled = false; return alert(errText(error)); }
+    const {data, error} = await sb.rpc('comment_delete', {p_id: +b.dataset.del});
+    if (error || !data){ b.disabled = false; return alert(error ? errText(error) : '내 댓글만 지울 수 있어요.'); }
     loadComments();
   });
   $('cForm').addEventListener('submit', async e => {
@@ -229,7 +230,7 @@ async function showPost(id){
     const text = $('cText').value.trim(), btn = e.target.querySelector('button');
     if (!text) return;
     btn.disabled = true; $('cErr').textContent = '';
-    const {error} = await sb.from('comments').insert({post_id: p.id, content: text});
+    const {error} = await sb.rpc('comment_write', {p_post_id: p.id, p_content: text});
     btn.disabled = false;
     if (error){ $('cErr').textContent = errText(error); return; }
     $('cText').value = '';
@@ -246,10 +247,11 @@ async function showWrite(id){
   let post = null;
   if (id){
     showMsg('불러오는 중…');
-    const {data, error} = await sb.from('posts').select('*').eq('id', id).maybeSingle();
+    const {data: rows, error} = await sb.rpc('board_post', {p_id: id});
+    const data = rows && rows[0];
     if (error) return showMsg(esc(errText(error)), true);
     if (!data) return showMsg('지워졌거나 없는 글이에요.<br><a href="#/">목록으로</a>');
-    if (data.user_id !== me.id) return showMsg('내 글만 고칠 수 있어요.<br><a href="#/post/' + data.id + '">글로 돌아가기</a>', true);
+    if (!data.is_mine) return showMsg('내 글만 고칠 수 있어요.<br><a href="#/post/' + data.id + '">글로 돌아가기</a>', true);
     post = data;
   }
   view.innerHTML = `<form class="card write" id="wForm">
@@ -273,13 +275,13 @@ async function showWrite(id){
     if (!c){ $('wErr').textContent = '내용을 입력하세요.'; return body.focus(); }
     $('wSave').disabled = true; $('wErr').textContent = '';
     const q = post
-      ? sb.from('posts').update({title: t, content: c}).eq('id', post.id).select('id')
-      : sb.from('posts').insert({title: t, content: c}).select('id');
+      ? sb.rpc('board_edit', {p_id: post.id, p_title: t, p_content: c})
+      : sb.rpc('board_write', {p_title: t, p_content: c});
     const {data, error} = await q;
     $('wSave').disabled = false;
     if (error) return void ($('wErr').textContent = errText(error));
-    if (!data.length) return void ($('wErr').textContent = '내 글만 고칠 수 있어요.');
-    go('#/post/' + data[0].id);
+    if (!data) return void ($('wErr').textContent = '내 글만 고칠 수 있어요.');
+    go('#/post/' + data);
   });
 }
 
@@ -302,7 +304,7 @@ async function route(){
   const {data} = await sb.auth.getSession();
   const user = data && data.session && data.session.user;
   if (!user) return showMsg('🔒 로그인한 사람만 게시판을 볼 수 있어요.<br><br><a class="btn primary" href="timetable.html">로그인하러 가기</a>');
-  me = {id: user.id, sid: (user.user_metadata && user.user_metadata.student_id) || String(user.email || '').split('@')[0]};
+  me = {sid: (user.user_metadata && user.user_metadata.student_id) || String(user.email || '').split('@')[0]};
   $('meId').textContent = me.sid; $('me').hidden = false;
   $('btnLogout').addEventListener('click', async e => {
     e.target.disabled = true;
